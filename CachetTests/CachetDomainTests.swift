@@ -5,11 +5,13 @@ struct CachetDomainTests {
     static func main() {
         testCatalogDeduplicatesStreamURLs()
         testSessionRequestIncludesReferer()
+        testSessionRequestScopesCookies()
         testUnvalidatedRangeUsesSingleStream()
         testMediaURLClassifierRecognizesSupportedMedia()
         testTransferStartupStartsWithSingleStream()
         testUnverifiedRangeAdvertisementStaysSingleStream()
         testChunkProgressTracksReceivedData()
+        testCompletedDownloadRoundTrips()
         print("Cachet domain tests passed")
     }
 
@@ -33,6 +35,19 @@ struct CachetDomainTests {
         let urlRequest = request.makeURLRequest()
         precondition(urlRequest.value(forHTTPHeaderField: "Referer") == "https://example.com/watch")
         precondition(urlRequest.value(forHTTPHeaderField: "User-Agent") == "Cachet Test")
+    }
+
+    private static func testSessionRequestScopesCookies() {
+        let matching = HTTPCookie(properties: [.domain: ".example.com", .path: "/",
+                                          .name: "session", .value: "good"])!
+        let unrelated = HTTPCookie(properties: [.domain: ".elsewhere.com", .path: "/",
+                                           .name: "private", .value: "secret"])!
+        let request = DownloadRequest(streamURL: URL(string: "https://cdn.example.com/video.mp4")!,
+                                      pageURL: URL(string: "https://example.com/watch")!,
+                                      cookies: [matching, unrelated], userAgent: "Cachet Test")
+        let header = request.makeURLRequest().value(forHTTPHeaderField: "Cookie") ?? ""
+        precondition(header.contains("session=good"))
+        precondition(!header.contains("private=secret"))
     }
 
     private static func testUnvalidatedRangeUsesSingleStream() {
@@ -60,5 +75,14 @@ struct CachetDomainTests {
         precondition(progress.record(chunkByteCount: 256) == 256)
         precondition(progress.record(chunkByteCount: 744) == 1_000)
         precondition(progress.fractionCompleted == 1)
+    }
+
+    private static func testCompletedDownloadRoundTrips() {
+        let item = DownloadItem(title: "Offline video", urlString: "https://example.com/stream.m3u8",
+                                kind: .hls, progress: 1, status: .done,
+                                fileURL: URL(fileURLWithPath: "/tmp/stream.movpkg"))
+        let encoded = try! JSONEncoder().encode(item)
+        let restored = try! JSONDecoder().decode(DownloadItem.self, from: encoded)
+        precondition(restored == item, "Completed downloads need a stable offline URL after relaunch")
     }
 }

@@ -44,6 +44,8 @@
 		10000000000000000000000D /* BrowserCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserCoordinator.swift; sourceTree = "<group>"; };
 		10000000000000000000000E /* BrowserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserView.swift; sourceTree = "<group>"; };
 		10000000000000000000000F /* ChunkedDataDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChunkedDataDownload.swift; sourceTree = "<group>"; };
+		4DABFA0E2E3FB26000000000 /* HLSDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HLSDownload.swift; sourceTree = "<group>"; };
+
 		200000000000000000000000 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = System/Library/Frameworks/Foundation.framework; sourceTree = SDKROOT; };
 		200000000000000000000001 /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
 		200000000000000000000002 /* SwiftUI.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SwiftUI.framework; path = System/Library/Frameworks/SwiftUI.framework; sourceTree = SDKROOT; };
@@ -84,6 +86,7 @@
 				100000000000000000000001 /* CachetApp.swift */,
 				100000000000000000000002 /* ContentView.swift */,
 				100000000000000000000003 /* DownloadManager.swift */,
+				4DABFA0E2E3FB26000000000 /* HLSDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HLSDownload.swift; sourceTree = "<group>"; },
 				100000000000000000000004 /* FastDownloader.swift */,
 				100000000000000000000005 /* MediaExtractor.swift */,
 				100000000000000000000006 /* Models.swift */,
@@ -177,7 +180,8 @@
 				300000000000000000000009 /* AddLinkView.swift in Sources */,
 				300000000000000000000001 /* CachetApp.swift in Sources */,
 				300000000000000000000002 /* ContentView.swift in Sources */,
-				300000000000000000000003 /* DownloadManager.swift in Sources */,
+				300000000000000000000003 /* DownloadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 100000000000000000000003 /* DownloadManager.swift */; };
+		4DABFA0E2E3FB27000000000 /* HLSDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DABFA0E2E3FB26000000000 /* HLSDownload.swift */; };
 				300000000000000000000004 /* FastDownloader.swift in Sources */,
 				300000000000000000000005 /* MediaExtractor.swift in Sources */,
 				300000000000000000000006 /* Models.swift in Sources */,

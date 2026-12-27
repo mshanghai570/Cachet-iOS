@@ -5,6 +5,16 @@ import SwiftUI
 @MainActor
 final class DownloadManager: ObservableObject {
     @Published var downloads: [DownloadItem] = []
+    private static let historyKey = "cachet.finishedDownloads"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.historyKey),
+           let saved = try? JSONDecoder().decode([DownloadItem].self, from: data) {
+            downloads = saved.filter {
+                $0.status == .done && $0.fileURL.map { FileManager.default.fileExists(atPath: $0.path) } == true
+            }
+        }
+    }
 
     private var downloadsDirectory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -19,6 +29,7 @@ final class DownloadManager: ObservableObject {
         var bytesPerSecond: Double
     }
     private var speedSamples: [UUID: SpeedSample] = [:]
+    private var hlsTransfers: [UUID: HLSOfflineDownload] = [:]
 
     // MARK: - Public API
 
@@ -50,6 +61,7 @@ final class DownloadManager: ObservableObject {
         }
         speedSamples[item.id] = nil
         downloads.removeAll { $0.id == item.id }
+        persistFinished()
     }
 
     func clearFinished() {
@@ -63,6 +75,8 @@ final class DownloadManager: ObservableObject {
     private func process(_ sourceURL: URL, itemID: UUID) async {
         var mediaURL = sourceURL
         var kind = MediaExtractor.kind(for: sourceURL)
+        var downloadRequest = DownloadRequest(streamURL: sourceURL, pageURL: sourceURL,
+                                             cookies: [], userAgent: UserAgents.extractor)
 
         if kind == .unknown {
             update(itemID) {
@@ -76,7 +90,8 @@ final class DownloadManager: ObservableObject {
                 return
             }
 
-            mediaURL = found
+            mediaURL = found.streamURL
+            downloadRequest = found
             update(itemID) {
                 $0.urlString = mediaURL.absoluteString
                 $0.title = Self.displayTitle(for: mediaURL)
@@ -92,9 +107,9 @@ final class DownloadManager: ObservableObject {
 
         switch kind {
         case .hls:
-            await downloadHLS(id: itemID, url: mediaURL)
+            await downloadHLS(id: itemID, request: downloadRequest)
         default:
-            await downloadDirect(id: itemID, url: mediaURL)
+            await downloadDirect(id: itemID, request: downloadRequest)
         }
     }
 
@@ -190,48 +205,25 @@ final class DownloadManager: ObservableObject {
     }
 
     private func downloadHLS(id: UUID, request: DownloadRequest) async {
-        let url = request.streamURL
         update(id) {
             $0.status = .downloading
             $0.sizeString = "Preparing HLS stream…"
         }
-
-        let outputURL = uniqueFileURL(for: url, extension: "mp4")
-        let asset = AVURLAsset(url: url)
-
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
-            fail(id, "This HLS stream can't be exported.")
-            return
-        }
-
-        session.outputURL = outputURL
-        session.outputFileType = .mp4
-        session.shouldOptimizeForNetworkUse = true
-
-        let poller = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                await MainActor.run {
-                    guard let self = self,
-                          let index = self.downloads.firstIndex(where: { $0.id == id }),
-                          self.downloads[index].status == .downloading else { return }
-                    self.downloads[index].progress = Double(session.progress)
-                    self.downloads[index].sizeString = "Exporting \(Int(session.progress * 100))%"
+        let transfer = HLSOfflineDownload(request: request)
+        hlsTransfers[id] = transfer
+        do {
+            let fileURL = try await transfer.start { [weak self] fraction in
+                self?.update(id) {
+                    $0.progress = fraction
+                    $0.sizeString = "Saving HLS \(Int(fraction * 100))%"
                 }
             }
+            hlsTransfers[id] = nil
+            finishSuccess(id: id, fileURL: fileURL)
+        } catch {
+            hlsTransfers[id] = nil
+            fail(id, error.localizedDescription)
         }
-
-        await withCheckedContinuation { continuation in
-            session.exportAsynchronously { continuation.resume() }
-        }
-        poller.cancel()
-
-        guard session.status == .completed else {
-            fail(id, session.error?.localizedDescription ?? "HLS export failed.")
-            return
-        }
-
-        finishSuccess(id: id, fileURL: outputURL)
     }
 
     // MARK: - Completion / failure
@@ -246,10 +238,11 @@ final class DownloadManager: ObservableObject {
             $0.receivedBytes = Int64(size)
             $0.totalBytes = Int64(size)
             $0.speedString = ""
-            $0.sizeString = Self.byteString(Double(size))
+            $0.sizeString = $0.kind == .hls ? "Saved for offline playback" : Self.byteString(Double(size))
             $0.errorMessage = nil
             $0.fileURL = fileURL
         }
+        persistFinished()
     }
 
     private func fail(_ id: UUID, _ message: String) {
@@ -264,6 +257,13 @@ final class DownloadManager: ObservableObject {
     private func update(_ id: UUID, _ mutate: (inout DownloadItem) -> Void) {
         guard let index = downloads.firstIndex(where: { $0.id == id }) else { return }
         mutate(&downloads[index])
+    }
+
+    private func persistFinished() {
+        let completed = downloads.filter { $0.status == .done && $0.fileURL != nil }
+        if let data = try? JSONEncoder().encode(completed) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
     }
 
     // MARK: - Helpers
@@ -324,5 +324,81 @@ final class DownloadManager: ObservableObject {
         }
         if unit == 0 { return "\(Int(scaled)) \(units[unit])" }
         return String(format: "%.1f %@", scaled, units[unit])
+    }
+}
+
+@MainActor
+final class HLSOfflineDownload: NSObject, AVAssetDownloadDelegate {
+    private let request: DownloadRequest
+    private var session: AVAssetDownloadURLSession?
+    private var task: AVAssetDownloadTask?
+    private var location: URL?
+    private var continuation: CheckedContinuation<URL, Error>?
+    private var progressObservation: NSKeyValueObservation?
+
+    init(request: DownloadRequest) {
+        self.request = request
+    }
+
+    func start(progress: @escaping @MainActor (Double) -> Void) async throws -> URL {
+        let configuration = URLSessionConfiguration.background(
+            withIdentifier: "com.cachet.downloader.hls.\(UUID().uuidString)"
+        )
+        let session = AVAssetDownloadURLSession(
+            configuration: configuration, assetDownloadDelegate: self, delegateQueue: .main
+        )
+        self.session = session
+
+        let asset = AVURLAsset(url: request.streamURL,
+                               options: [AVURLAssetHTTPCookiesKey: request.cookies])
+        let downloadConfiguration = AVAssetDownloadConfiguration(
+            asset: asset, title: DownloadManager.displayTitle(for: request.pageURL)
+        )
+        let task = session.makeAssetDownloadTask(downloadConfiguration: downloadConfiguration)
+        self.task = task
+        progressObservation = task.progress.observe(\.fractionCompleted) { observedProgress, _ in
+            Task { @MainActor in
+                progress(min(1, max(0, observedProgress.fractionCompleted)))
+            }
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            task.resume()
+        }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, assetDownloadTask: AVAssetDownloadTask,
+                                willDownloadTo location: URL) {
+        Task { @MainActor in self.location = location }
+    }
+
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask,
+                                didCompleteWithError error: Error?) {
+        Task { @MainActor in self.finish(error: error) }
+    }
+
+    private func finish(error: Error?) {
+        guard let continuation else { return }
+        self.continuation = nil
+        progressObservation = nil
+        if let error {
+            continuation.resume(throwing: error)
+        } else if let location, FileManager.default.fileExists(atPath: location.path) {
+            continuation.resume(returning: location)
+        } else {
+            continuation.resume(throwing: HLSDownloadError.missingFile)
+        }
+        session?.finishTasksAndInvalidate()
+        session = nil
+        task = nil
+    }
+
+    private enum HLSDownloadError: LocalizedError {
+        case missingFile
+
+        var errorDescription: String? {
+            "The HLS download finished without a saved video."
+        }
     }
 }

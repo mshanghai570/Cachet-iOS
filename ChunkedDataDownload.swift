@@ -13,12 +13,18 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
 
     enum DownloadError: LocalizedError {
         case invalidResponse
+        case httpStatus(Int)
+        case webPageResponse
         case partWriteFailed
 
         var errorDescription: String? {
             switch self {
             case .invalidResponse:
-                return "The server returned an invalid response while downloading."
+                return "The download was empty or incomplete. Please try again."
+            case .httpStatus(let status):
+                return "The server rejected the download (HTTP \(status))."
+            case .webPageResponse:
+                return "The link returned a web page instead of a media file."
             case .partWriteFailed:
                 return "Couldn't write a chunk of the download."
             }
@@ -56,6 +62,7 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
     private var taskIndex: [Int: Int] = [:]
     private var chunkAttempts: [Int: Int] = [:]
     private var completedParts: Set<Int> = []
+    private var chunkReceivedBytes: [Int: Int64] = [:]
 
     init(request: URLRequest, destination: URL, progress: @escaping Progress) {
         self.request = request
@@ -125,6 +132,9 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
             if mode == .singleStream {
                 if let error {
                     finish(throwing: error)
+                } else if receivedBytes == 0 ||
+                            (declaredTotal != nil && receivedBytes != declaredTotal) {
+                    finish(throwing: DownloadError.invalidResponse)
                 } else {
                     finish(returning: destination)
                 }
@@ -151,9 +161,19 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
     // MARK: - Single-stream setup
 
     private func handleInitialResponse(_ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        guard let http = response as? HTTPURLResponse else {
             completionHandler(.cancel)
             finish(throwing: DownloadError.invalidResponse)
+            return
+        }
+        guard http.statusCode == 200 else {
+            completionHandler(.cancel)
+            finish(throwing: DownloadError.httpStatus(http.statusCode))
+            return
+        }
+        guard !(http.mimeType?.lowercased().contains("text/html") ?? false) else {
+            completionHandler(.cancel)
+            finish(throwing: DownloadError.webPageResponse)
             return
         }
 
@@ -264,7 +284,10 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
     }
 
     private func handleChunkResponse(_ index: Int, _ response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse, http.statusCode == 206 else {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+              let range = chunkRanges[index],
+              Self.matchesContentRange(http.value(forHTTPHeaderField: "Content-Range"),
+                                       expected: range, total: declaredTotal) else {
             completionHandler(.cancel)
             abortChunkedToSingleStream()
             return
@@ -286,6 +309,11 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
         do {
             try handle.write(contentsOf: data)
             receivedBytes += Int64(data.count)
+            chunkReceivedBytes[index, default: 0] += Int64(data.count)
+            if let range = chunkRanges[index], chunkReceivedBytes[index, default: 0] > range.upperBound - range.lowerBound + 1 {
+                failChunk(index, error: DownloadError.invalidResponse)
+                return
+            }
             progress(receivedBytes, declaredTotal)
         } catch {
             failChunk(index, error: error)
@@ -293,6 +321,10 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
     }
 
     private func completeChunk(_ index: Int) {
+        if let range = chunkRanges[index], chunkReceivedBytes[index, default: 0] != range.upperBound - range.lowerBound + 1 {
+            failChunk(index, error: DownloadError.invalidResponse)
+            return
+        }
         try? partHandles[index]?.close()
         partHandles[index] = nil
         completedParts.insert(index)
@@ -302,6 +334,13 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
     }
 
     private func failChunk(_ index: Int, error: Error) {
+        let matchingTaskIDs = taskIndex.filter { $0.value == index }.map { $0.key }
+        for taskID in matchingTaskIDs {
+            chunkTasks[taskID]?.cancel()
+            chunkTasks[taskID] = nil
+            taskIndex[taskID] = nil
+        }
+        receivedBytes -= chunkReceivedBytes.removeValue(forKey: index) ?? 0
         try? partHandles[index]?.close()
         partHandles[index] = nil
         if chunkAttempts[index, default: 0] < Self.maximumAttemptsPerChunk {
@@ -321,6 +360,7 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
         chunkTasks.removeAll()
         taskIndex.removeAll()
         completedParts.removeAll()
+        chunkReceivedBytes.removeAll()
 
         for (_, handle) in partHandles {
             try? handle.close()
@@ -434,5 +474,10 @@ final class ChunkedDataDownload: NSObject, URLSessionDataDelegate {
     private static func total(fromContentRange value: String) -> Int64? {
         guard let slash = value.lastIndex(of: "/") else { return nil }
         return Int64(value[value.index(after: slash)...])
+    }
+
+    private static func matchesContentRange(_ value: String?, expected: ClosedRange<Int64>, total: Int64?) -> Bool {
+        guard let value, let total else { return false }
+        return value.lowercased() == "bytes \(expected.lowerBound)-\(expected.upperBound)/\(total)"
     }
 }

@@ -137,9 +137,13 @@ final class BrowserCoordinator: NSObject, ObservableObject, WKNavigationDelegate
     private static let detectorScript = """
     (function() {
       function send(value) {
-        if (value && window.webkit && window.webkit.messageHandlers.mediaCandidate) {
-          window.webkit.messageHandlers.mediaCandidate.postMessage(value);
-        }
+        if (!value || !window.webkit || !window.webkit.messageHandlers.mediaCandidate) return;
+        try {
+          var url = new URL(value, document.baseURI);
+          if (url.protocol === 'http:' || url.protocol === 'https:') {
+            window.webkit.messageHandlers.mediaCandidate.postMessage(url.href);
+          }
+        } catch (_) {}
       }
       function scan() {
         document.querySelectorAll('video, audio, source').forEach(function(element) {
@@ -153,8 +157,13 @@ final class BrowserCoordinator: NSObject, ObservableObject, WKNavigationDelegate
       var openOriginal = XMLHttpRequest.prototype.open;
       XMLHttpRequest.prototype.open = function(method, url) { send(url); return openOriginal.apply(this, arguments); };
       document.addEventListener('play', scan, true);
-      new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
-      scan();
+      function observe() {
+        if (!document.documentElement) return;
+        new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
+        scan();
+      }
+      if (document.documentElement) observe();
+      else document.addEventListener('DOMContentLoaded', observe, { once: true });
     })();
     """
 }

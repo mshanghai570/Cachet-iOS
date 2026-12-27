@@ -2,11 +2,6 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(\.dismiss) var dismiss
-    @AppStorage("useBrowserTool") private var useBrowserTool = true
-    @AppStorage("wifiOnly") private var wifiOnly = false
-    @AppStorage("simultaneousDownloads") private var simultaneousDownloads = 3
-    @AppStorage("compatibilityLayer") private var compatibilityLayer = true
-    @AppStorage("macMode") private var macMode = false
     
     var body: some View {
         NavigationView {
@@ -18,19 +13,17 @@ struct SettingsView: View {
                         Group {
                             SectionHeader(title: "General")
                             SettingsGroup {
-                                SettingsRow(icon: "play.tv", title: "Download quality", value: "Best available ›")
-                                SettingsRow(icon: "folder", title: "Save location", value: "On My iPhone ›")
-                                SettingsToggleRow(icon: "safari", title: "Browser tool for hard links", isOn: $useBrowserTool)
+                                SettingsRow(icon: "folder", title: "Direct files", value: "Files › On My iPhone › Cachet › Downloads")
+                                SettingsRow(icon: "play.rectangle", title: "HLS streams", value: "Saved for playback in Cachet")
                             }
                         }
                         
                         Group {
                             SectionHeader(title: "Downloads")
                             SettingsGroup {
-                                SettingsRow(icon: "arrow.down.circle", title: "Simultaneous downloads", value: "\(simultaneousDownloads) ›")
-                                SettingsToggleRow(icon: "wifi", title: "Wi-Fi only", isOn: $wifiOnly)
-                                SettingsToggleRow(icon: "cpu", title: "Compatibility Layer", isOn: $compatibilityLayer)
-                                SettingsToggleRow(icon: "macbook", title: "Mac Mode (Desktop Agent)", isOn: $macMode)
+                                SettingsRow(icon: "play.rectangle", title: "Direct media", value: "MP4, MOV, WebM, and audio")
+                                SettingsRow(icon: "safari", title: "Video pages", value: "Use the browser to detect streams")
+                                SettingsRow(icon: "lock", title: "Protected video", value: "DRM streams cannot be saved")
                             }
                         }
                         
@@ -86,26 +79,11 @@ struct SettingsRow: View {
             }
             Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.textHi)
             Spacer()
-            Text(value).font(.system(size: 13)).foregroundColor(Theme.textLow)
-        }
-        .padding(.horizontal, 18).padding(.vertical, 14).background(Theme.surface)
-    }
-}
-
-struct SettingsToggleRow: View {
-    let icon: String
-    let title: String
-    @Binding var isOn: Bool
-    
-    var body: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8).fill(Theme.aquaDeep).frame(width: 30, height: 30)
-                Image(systemName: icon).foregroundColor(Theme.aqua).font(.system(size: 14))
-            }
-            Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.textHi)
-            Spacer()
-            Toggle("", isOn: $isOn).labelsHidden().tint(Theme.aqua)
+            Text(value)
+                .font(.system(size: 13))
+                .foregroundColor(Theme.textLow)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 18).padding(.vertical, 14).background(Theme.surface)
     }

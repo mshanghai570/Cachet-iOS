@@ -8,14 +8,17 @@ import WebKit
 final class MediaExtractor: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
 
     private var webView: WKWebView!
-    private var continuation: CheckedContinuation<URL?, Never>?
+    private var continuation: CheckedContinuation<DownloadRequest?, Never>?
+    private var resolving = false
+    private var pageURL: URL?
     private let sniffTimeout: TimeInterval = 30
 
     private static let directExtensions = ["mp4", "m4v", "mov", "webm", "mkv", "3gp", "avi", "m4a", "mp3", "aac"]
 
     /// Load `targetURL`, wait up to `sniffTimeout` seconds, and return the
     /// media stream URL (or nil if none was found).
-    func extract(from targetURL: URL) async -> URL? {
+    func extract(from targetURL: URL) async -> DownloadRequest? {
+        pageURL = targetURL
         let scriptSource = """
             (function() {
                 function report(type, url) {
@@ -55,14 +58,18 @@ final class MediaExtractor: NSObject, WKNavigationDelegate, WKScriptMessageHandl
                     }
                 }, true);
 
-                var observer = new MutationObserver(function() { scan(); });
-                observer.observe(document.documentElement, { childList: true, subtree: true });
-                scan();
+                function observe() {
+                    if (!document.documentElement) return;
+                    new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
+                    scan();
+                }
+                if (document.documentElement) observe();
+                else document.addEventListener('DOMContentLoaded', observe, { once: true });
             })();
             """
 
         let config = WKWebViewConfiguration()
-        let script = WKUserScript(source: scriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        let script = WKUserScript(source: scriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(script)
         config.userContentController.add(self, name: "mediaHandler")
 
@@ -88,13 +95,32 @@ final class MediaExtractor: NSObject, WKNavigationDelegate, WKScriptMessageHandl
     // MARK: - Completion
 
     private func finish(with url: URL? = nil) {
-        guard let continuation = continuation else { return }
+        guard continuation != nil else { return }
+        if let url {
+            guard !resolving else { return }
+            resolving = true
+            let page = webView.url ?? pageURL ?? url
+            let agent = webView.customUserAgent ?? UserAgents.extractor
+            webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
+                Task { @MainActor [weak self] in
+                    self?.complete(DownloadRequest(streamURL: url, pageURL: page,
+                                                   cookies: cookies, userAgent: agent))
+                }
+            }
+            return
+        }
+        guard !resolving else { return }
+        complete(nil)
+    }
+
+    private func complete(_ request: DownloadRequest?) {
+        guard let continuation else { return }
         self.continuation = nil
         webView.stopLoading()
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: "mediaHandler")
         webView = nil
-        continuation.resume(returning: url)
+        continuation.resume(returning: request)
     }
 
     // MARK: - WKNavigationDelegate

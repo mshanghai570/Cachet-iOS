@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 
 struct ContentView: View {
@@ -7,6 +8,7 @@ struct ContentView: View {
     @State private var showingSettings = false
     @State private var showingBrowser = false
     @State private var shareItem: DownloadItem?
+    @State private var playingItem: DownloadItem?
 
     var body: some View {
         ZStack {
@@ -31,7 +33,7 @@ struct ContentView: View {
                                     ForEach(active) { item in
                                         DownloadRow(item: item)
                                             .contentShape(Rectangle())
-                                            .onTapGesture { shareItem = (item.status == .done && item.fileURL != nil) ? item : nil }
+                                            .onTapGesture { open(item) }
                                             .contextMenu { rowContextMenu(for: item) }
                                     }
                                 }
@@ -44,7 +46,7 @@ struct ContentView: View {
                                     ForEach(finished) { item in
                                         DownloadRow(item: item)
                                             .contentShape(Rectangle())
-                                            .onTapGesture { shareItem = item }
+                                            .onTapGesture { open(item) }
                                             .contextMenu { rowContextMenu(for: item) }
                                     }
                                 }
@@ -78,6 +80,11 @@ struct ContentView: View {
                     .presentationDetents([.medium, .large])
             }
         }
+        .sheet(item: $playingItem) { item in
+            if let url = item.fileURL {
+                OfflinePlayerView(url: url)
+            }
+        }
         .sheet(isPresented: $showingBrowser) {
             BrowserView()
                 .environmentObject(manager)
@@ -87,10 +94,45 @@ struct ContentView: View {
     @ViewBuilder
     private func rowContextMenu(for item: DownloadItem) -> some View {
         if item.status == .done, let _ = item.fileURL {
-            Button("Share") { shareItem = item }
+            if item.kind == .hls {
+                Button("Play") { playingItem = item }
+            } else {
+                Button("Share") { shareItem = item }
+            }
         }
         Button(role: .destructive, action: { manager.delete(item) }) {
             Label("Delete", systemImage: "trash")
+        }
+    }
+
+    private func open(_ item: DownloadItem) {
+        guard item.status == .done, item.fileURL != nil else { return }
+        if item.kind == .hls {
+            playingItem = item
+        } else {
+            shareItem = item
+        }
+    }
+}
+
+private struct OfflinePlayerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var player: AVPlayer
+
+    init(url: URL) {
+        _player = State(initialValue: AVPlayer(url: url))
+    }
+
+    var body: some View {
+        NavigationStack {
+            VideoPlayer(player: player)
+                .navigationTitle("Saved video")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                } }
+                .onAppear { player.play() }
+                .onDisappear { player.pause() }
         }
     }
 }
